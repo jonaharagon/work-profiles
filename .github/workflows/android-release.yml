@@ -1,0 +1,214 @@
+# Shared release workflow for the Work Profile apps. An app repo calls it from
+# a tag push. It builds the release APK, signs it with the suite's release key
+# from 1Password, attests it, and creates a draft GitHub release in that repo.
+
+name: Android Release
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: "Release asset prefix, e.g. Fortress"
+        required: true
+        type: string
+      freighter-version:
+        description: "Published Freighter release to bundle as an asset (Fortress only)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        description: "1Password service account token"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # SHA-256 fingerprint of the suite's release certificate
+  SIGNING_CERT_SHA256: "33:71:84:DC:BA:CD:1B:90:EB:C3:A7:7C:51:12:39:CD:42:3D:9C:6C:88:DC:EF:51:B1:20:89:C2:03:C3:82:D6"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # First, so a bad tag fails before any secret is read.
+      - name: Verify version matches tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ -z "$SIGNING_CERT_SHA256" ]; then
+            echo "::error::SIGNING_CERT_SHA256 is not set in work-profiles' android-release.yml. See docs/releasing.md."
+            exit 1
+          fi
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::'${TAG}' is not a tag. A release runs from a tag that equals versionName."
+            exit 1
+          fi
+          VERSION=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "::error::Version mismatch: app/build.gradle.kts is ${VERSION}, but release tag is ${TAG}."
+            exit 1
+          fi
+          echo "Version ${VERSION} matches tag ${TAG}."
+          APPLICATION_ID=$(sed -n 's/^[[:space:]]*applicationId = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          echo "application-id=${APPLICATION_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Load signing secrets
+        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5.0.1
+        with:
+          export-env: true
+          version: 2.42.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: op://work-profiles-ci/android-signing/ANDROID_KEYSTORE_BASE64
+          ANDROID_KEYSTORE_PASSWORD: op://work-profiles-ci/android-signing/ANDROID_KEYSTORE_PASSWORD
+          ANDROID_KEY_ALIAS: op://work-profiles-ci/android-signing/ANDROID_KEY_ALIAS
+          ANDROID_KEY_PASSWORD: op://work-profiles-ci/android-signing/ANDROID_KEY_PASSWORD
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          validate-wrappers: true
+
+      - name: Prepare release keystore
+        id: keystore
+        run: |
+          umask 077
+          KEYSTORE_PATH="${{ runner.temp }}/release.keystore"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          echo "path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
+
+      # Fortress installs Freighter from a bundled asset. Bundling the published
+      # release itself gives users the same APK on either install path. The
+      # attestation ties that APK to this workflow and to Freighter's own tag.
+      - name: Bundle Freighter release
+        if: inputs.freighter-version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FREIGHTER_VERSION: ${{ inputs.freighter-version }}
+        run: |
+          APK="Freighter-${FREIGHTER_VERSION}.apk"
+          gh release download "$FREIGHTER_VERSION" \
+            --repo jonaharagon/freighter \
+            --pattern "$APK" \
+            --dir "${{ runner.temp }}/freighter"
+          gh attestation verify "${{ runner.temp }}/freighter/${APK}" \
+            --repo jonaharagon/freighter \
+            --signer-workflow jonaharagon/work-profiles/.github/workflows/android-release.yml \
+            --source-ref "refs/tags/${FREIGHTER_VERSION}"
+          mkdir -p app/src/release/assets
+          cp "${{ runner.temp }}/freighter/${APK}" app/src/release/assets/freighter.apk
+
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+        # SOURCE_DATE_EPOCH pinned to the tag commit for reproducible builds.
+        run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ./gradlew :app:assembleRelease --no-daemon
+
+      # Without a usable keystore Gradle leaves the APK unsigned, and a wrong
+      # keystore in 1Password would publish under the wrong identity.
+      - name: Verify signing certificate
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::No apksigner found under ${ANDROID_HOME}/build-tools."
+            exit 1
+          fi
+          APKS=(app/build/outputs/apk/release/app-release.apk)
+          if [ -f app/src/release/assets/freighter.apk ]; then
+            APKS+=(app/src/release/assets/freighter.apk)
+          fi
+          for APK in "${APKS[@]}"; do
+            if ! CERTS=$("$APKSIGNER" verify --print-certs "$APK"); then
+              echo "::error::${APK} is missing or not validly signed. Check the android-signing item in 1Password."
+              exit 1
+            fi
+            # apksigner prints bare lowercase hex; the pin is in keytool format.
+            ACTUAL=$(grep -oiE 'certificate SHA-256 digest: [0-9a-f]{64}' <<<"$CERTS" \
+              | awk '{ print $NF }' | sort -u | sed 's/../&:/g; s/:$//' | tr 'a-f' 'A-F' || true)
+            if [ "$ACTUAL" != "$SIGNING_CERT_SHA256" ]; then
+              echo "::error::${APK} is signed by '${ACTUAL}', not the pinned release certificate."
+              exit 1
+            fi
+            echo "${APK} is signed by the pinned release certificate."
+          done
+
+      # The notes file carries the package ID and certificate fingerprint into
+      # the draft release.
+      - name: Package release APK
+        id: apk
+        env:
+          APP_NAME: ${{ inputs.app-name }}
+          APPLICATION_ID: ${{ steps.version.outputs.application-id }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          APK_ASSET="${APP_NAME}-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_ASSET"
+          printf '```\n%s\n%s\n```\n' "$APPLICATION_ID" "$SIGNING_CERT_SHA256" > release-notes.md
+          echo "path=${APK_ASSET}" >> "$GITHUB_OUTPUT"
+
+      # The later jobs take the APK and notes from this artifact, not from job
+      # outputs: GitHub drops a job output that contains a masked 1Password
+      # value, such as a key alias that also appears in the package name.
+      - name: Upload release APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-apk
+          path: |
+            ${{ steps.apk.outputs.path }}
+            release-notes.md
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-apk
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: "*.apk"
+
+  release:
+    # attest must finish before the release publishes the APK it covers.
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-apk
+
+      # Immutable release: all assets must be present at creation.
+      - name: Create draft release
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          artifacts: "*.apk"
+          artifactErrorsFailBuild: true
+          draft: true
+          generateReleaseNotes: true
+          bodyFile: release-notes.md
