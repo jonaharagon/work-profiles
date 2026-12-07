@@ -4,6 +4,10 @@ This is a suite of apps I've built to create and manage an Android "Work" Profil
 
 The flagship app in this suite is [**Fortress**](https://github.com/jonaharagon/fortress), a minimal-as-possible Device Policy Controller which allows you to create a Work Profile that is personally managed, rather than managed by an employer and/or complex mobile management server.
 
+I only recommend obtaining these apps from the [Triplebit app store](about:blank), a fork of GrapheneOS's App Store which serves as a more secure distribution method for privacy and security focused apps than F-Droid.
+
+[<img width="300" height="116" alt="get-it-on-triplebit-apps-badge" src="https://github.com/user-attachments/assets/02a29add-3ac2-40a9-97c8-e089729f2a68" />](https://github.com/triplebit/AppStore/releases)
+
 > [!TIP]
 > In the process of developing this app (deciding whether it was worth doing at all) I've taken notes to compile (what I believe is) an honest and complete comparison of this suite of apps versus the popular alternatives (Shelter and Insular/Island). [**Read that comparison →**](https://github.com/jonaharagon/work-profiles/blob/main/COMPARISON.md)
 
