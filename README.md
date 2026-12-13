@@ -7,7 +7,7 @@ The flagship app in this suite is [**Fortress**](https://github.com/jonaharagon/
 <a href="https://github.com/triplebit/AppStore/releases" target="_blank">
 <img height="128" alt="Get it on Triplebit Apps" src="https://github.com/user-attachments/assets/02a29add-3ac2-40a9-97c8-e089729f2a68" /></a>
 
-I only recommend obtaining these apps from the [Triplebit app store](about:blank), a fork of GrapheneOS's App Store which serves as a more secure distribution method for privacy and security focused apps than F-Droid.
+I only recommend obtaining these apps from the [Triplebit app store](https://github.com/triplebit/AppStore/releases), a fork of GrapheneOS's App Store which serves as a more secure distribution method for privacy and security focused apps than F-Droid.
 
 > [!TIP]
 > In the process of developing this app (deciding whether it was worth doing at all) I've taken notes to compile (what I believe is) an honest and complete comparison of this suite of apps versus the popular alternatives (Shelter and Insular/Island). [**Read that comparison →**](https://github.com/jonaharagon/work-profiles/blob/main/COMPARISON.md)
